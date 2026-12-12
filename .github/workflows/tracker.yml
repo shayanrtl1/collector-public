@@ -1,7 +1,5 @@
 name: tracker
 on:
-  schedule:
-    - cron: '*/10 * * * *'
   workflow_dispatch:
 concurrency:
   group: tracker
