@@ -13,18 +13,23 @@ logger = logging.getLogger(__name__)
 
 CALCULATION_VERSION = "v0.6"
 SLOT_POLICY_VERSION = "uniform_10m_v1"
+QUALITY_POLICY_VERSION = "realizable_peak_v1"
 
 SAMPLING_INTERVAL_MINUTES = 10
 HORIZON_MINUTES = 2880
 SLOT_SECONDS = SAMPLING_INTERVAL_MINUTES * 60
 EXPECTED_SLOTS = HORIZON_MINUTES // SAMPLING_INTERVAL_MINUTES  # 288
 
+SPIKE_UP_RATIO = 50.0
+REVERT_DOWN_RATIO = 0.02
+MIN_PLAUSIBLE_PRICE = 1e-20
+
 ELIGIBLE_STATUSES = ('APPROVED', 'REJECTED', 'UNVERIFIED')
 EXTREME_MFE_PCT = 10000.0
 BATCH_SIZE = 400
 
 
-def _aware(dt: datetime | None) -> datetime | None:
+def _aware(dt):
     if dt is None:
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
@@ -32,19 +37,23 @@ def _aware(dt: datetime | None) -> datetime | None:
 
 class OutcomeCalculator:
     """
-    Slot policy: uniform 10-minute slots measured FROM decision_at.
-      slot k covers ((k-1)*600s, k*600s] after decision_at, k = 1..288
-      - the T0 snapshot (delta <= 0) is NOT a post-entry observation
-      - only COMPLETED slots are counted as expected
-      - multiple ticks in one slot count once
-    Guarantees: 0 <= observed_ticks <= expected_ticks, coverage_ratio <= 1
+    Slots: uniform 10-minute slots measured FROM decision_at.
+      slot k covers ((k-1)*600s, k*600s], k = 1..288
+      T0 snapshot (delta <= 0) is not a post-entry observation.
+      Only COMPLETED slots count as expected -> coverage_ratio <= 1.
+
+    Quality (realizable_peak_v1):
+      A peak lasting one sampling interval and reverting >=98% is NOT
+      realizable at our resolution. Excluded from MFE, kept in MAE and
+      in coverage. Prices below MIN_PLAUSIBLE_PRICE are meaningless and
+      excluded from both. Raw values are never deleted.
     """
 
     def __init__(self, session: AsyncSession):
         self.session = session
 
     @staticmethod
-    def _slot_index(decision_at: datetime, observed_at: datetime) -> int | None:
+    def _slot_index(decision_at, observed_at):
         delta = (observed_at - decision_at).total_seconds()
         if delta <= 0:
             return None
@@ -52,6 +61,27 @@ class OutcomeCalculator:
         if idx < 1 or idx > EXPECTED_SLOTS:
             return None
         return idx
+
+    @staticmethod
+    def _series_flags(ticks):
+        by_time = {}
+        for t in ticks:
+            if t.price_usd is not None:
+                by_time.setdefault(t.observed_at, t.price_usd)
+        items = sorted(by_time.items())
+        peaks, scale_bad = set(), set()
+        for i, (ts, px) in enumerate(items):
+            if not math.isfinite(px) or px < MIN_PLAUSIBLE_PRICE:
+                scale_bad.add(ts)
+                continue
+            if 0 < i < len(items) - 1:
+                prev_px, next_px = items[i - 1][1], items[i + 1][1]
+                if (prev_px > 0 and next_px > 0
+                        and math.isfinite(prev_px) and math.isfinite(next_px)
+                        and px / prev_px >= SPIKE_UP_RATIO
+                        and next_px / px <= REVERT_DOWN_RATIO):
+                    peaks.add(ts)
+        return peaks, scale_bad
 
     async def _select_signals(self, recalculate_all: bool):
         stmt = select(Signal).where(
@@ -67,8 +97,7 @@ class OutcomeCalculator:
                     Outcome.horizon_minutes == HORIZON_MINUTES,
                     Outcome.outcome_status == 'FINAL',
                     Outcome.calculation_version == CALCULATION_VERSION,
-                )
-                .exists()
+                ).exists()
             )
             stmt = stmt.where(~already_final)
         return (await self.session.execute(stmt)).scalars().all()
@@ -76,7 +105,6 @@ class OutcomeCalculator:
     async def calculate_outcomes(self, recalculate_all: bool = False):
         now = datetime.now(timezone.utc)
         signals = await self._select_signals(recalculate_all)
-
         if not signals:
             logger.info(f"✅ Outcomes {CALCULATION_VERSION}: nothing to do")
             return
@@ -84,16 +112,17 @@ class OutcomeCalculator:
         mode = "RECALCULATE_ALL" if recalculate_all else "INCREMENTAL"
         logger.info(f"▶️ Outcomes {CALCULATION_VERSION} [{mode}]: {len(signals)} decisions")
 
-        totals = dict(final=0, provisional=0, no_ticks=0,
-                      invalid_entry=0, invalid_window=0, extreme=0, multi_pair=0)
-        rows_written = 0
+        totals = dict(final=0, provisional=0, no_ticks=0, invalid_entry=0,
+                      invalid_window=0, extreme=0, multi_pair=0,
+                      peak_excluded=0, scale_excluded=0, scale_decisions=0)
+        written = 0
 
         for start in range(0, len(signals), BATCH_SIZE):
             batch = signals[start:start + BATCH_SIZE]
             ids = list({s.token_id for s in batch})
             earliest = min(_aware(s.decision_at) for s in batch)
 
-            tick_stmt = (
+            ticks = (await self.session.execute(
                 select(PriceTick.token_id, PriceTick.observed_at,
                        PriceTick.price_usd, PriceTick.source, PriceTick.pair_id)
                 .where(
@@ -102,60 +131,63 @@ class OutcomeCalculator:
                     PriceTick.price_usd.isnot(None),
                     PriceTick.observed_at >= earliest,
                     PriceTick.observed_at <= now,
-                )
-                .order_by(PriceTick.observed_at)
-            )
-            ticks = (await self.session.execute(tick_stmt)).all()
+                ).order_by(PriceTick.observed_at)
+            )).all()
 
-            by_token: dict = {}
+            by_token = {}
             for t in ticks:
                 by_token.setdefault(t.token_id, []).append(t)
+            flags = {tid: self._series_flags(ts) for tid, ts in by_token.items()}
 
             rows = []
             for sig in batch:
                 decision_at = _aware(sig.decision_at)
                 if decision_at is None or decision_at > now:
                     rows.append(self._row(sig, now, 'INVALID_TIME_WINDOW',
-                                          None, None, 0, 0, None, None))
+                                          None, None, 0, 0, None, None, 0, False))
                     totals['invalid_window'] += 1
                     continue
 
                 entry = sig.price_usd_t0
-                if entry is None or not math.isfinite(entry) or entry <= 0:
+                if (entry is None or not math.isfinite(entry)
+                        or entry <= 0 or entry < MIN_PLAUSIBLE_PRICE):
                     rows.append(self._row(sig, now, 'INVALID_ENTRY_PRICE',
-                                          entry, None, 0, 0, None, None))
+                                          entry, None, 0, 0, None, None, 0, True))
                     totals['invalid_entry'] += 1
                     continue
 
                 horizon_end = decision_at + timedelta(minutes=HORIZON_MINUTES)
                 horizon_reached = now >= horizon_end
                 eval_end = min(now, horizon_end)
+                expected = min(EXPECTED_SLOTS,
+                               int((eval_end - decision_at).total_seconds() // SLOT_SECONDS))
 
-                elapsed = (eval_end - decision_at).total_seconds()
-                expected = min(EXPECTED_SLOTS, int(elapsed // SLOT_SECONDS))
-
-                mfe = 0.0
-                mae = 0.0
-                slots: set[int] = set()
-                sources: set[str] = set()
-                pairs: set = set()
+                peaks, scale_bad = flags.get(sig.token_id, (set(), set()))
+                mfe, mae = 0.0, 0.0
+                slots, sources, pairs = set(), set(), set()
                 priced_seen = False
+                n_peak_excl = n_scale_excl = 0
 
                 for t in by_token.get(sig.token_id, []):
                     obs = _aware(t.observed_at)
                     if obs is None or obs <= decision_at or obs > horizon_end:
                         continue
+                    if t.observed_at in scale_bad:
+                        n_scale_excl += 1
+                        continue
                     px = t.price_usd
                     if px is None or not math.isfinite(px) or px <= 0:
                         continue
                     priced_seen = True
-
                     ch = ((px - entry) / entry) * 100.0
                     if not math.isfinite(ch):
                         continue
-                    if ch > mfe:
+
+                    if t.observed_at in peaks:
+                        n_peak_excl += 1          # not realizable -> skip MFE
+                    elif ch > mfe:
                         mfe = ch
-                    if ch < mae:
+                    if ch < mae:                  # MAE always keeps the tick
                         mae = ch
 
                     idx = self._slot_index(decision_at, obs)
@@ -165,9 +197,16 @@ class OutcomeCalculator:
                         if t.pair_id is not None:
                             pairs.add(t.pair_id)
 
+                totals['peak_excluded'] += n_peak_excl
+                totals['scale_excluded'] += n_scale_excl
+                scale_flag = n_scale_excl > 0
+                if scale_flag:
+                    totals['scale_decisions'] += 1
+
                 if not priced_seen:
                     rows.append(self._row(sig, now, 'NO_VALID_PRICE_TICKS',
-                                          entry, None, expected, 0, None, None))
+                                          entry, None, expected, 0, None, None,
+                                          n_peak_excl + n_scale_excl, scale_flag))
                     totals['no_ticks'] += 1
                     continue
 
@@ -177,28 +216,27 @@ class OutcomeCalculator:
                 totals['final' if horizon_reached else 'provisional'] += 1
 
                 if sources == {'dexscreener_batch_v1'}:
-                    provenance = 'MEASURED'
+                    prov = 'MEASURED'
                 elif 'dexscreener_batch_v1' in sources:
-                    provenance = 'PARTIAL_RETRO'
+                    prov = 'PARTIAL_RETRO'
                 else:
-                    provenance = 'RETRO_ESTIMATE'
+                    prov = 'RETRO_ESTIMATE'
 
                 if mfe > EXTREME_MFE_PCT:
                     totals['extreme'] += 1
-                    logger.warning(
-                        f"⚠️ EXTREME_FINITE_RETURN {sig.symbol} "
-                        f"decision={sig.decision_id} mfe={mfe:.1f}% (raw kept)"
-                    )
+                    logger.warning(f"⚠️ EXTREME_FINITE_RETURN {sig.symbol} "
+                                   f"decision={sig.decision_id} mfe={mfe:.1f}% (raw kept)")
                 if len(pairs) > 1:
                     totals['multi_pair'] += 1
-                    logger.warning(
-                        f"⚠️ PAIR_IDENTITY_MISMATCH {sig.symbol} "
-                        f"decision={sig.decision_id} pairs={len(pairs)}"
-                    )
+                    logger.warning(f"⚠️ PAIR_IDENTITY_MISMATCH {sig.symbol} "
+                                   f"decision={sig.decision_id} pairs={len(pairs)}")
+                if n_peak_excl:
+                    logger.info(f"🛡️ UNREALIZABLE_PEAK excluded {n_peak_excl} "
+                                f"{sig.symbol} decision={sig.decision_id}")
 
-                rows.append(self._row(sig, now, status, entry,
-                                      (mfe, mae), expected, observed,
-                                      coverage, provenance))
+                rows.append(self._row(sig, now, status, entry, (mfe, mae),
+                                      expected, observed, coverage, prov,
+                                      n_peak_excl + n_scale_excl, scale_flag))
 
             if rows:
                 stmt = pg_insert(Outcome).values(rows)
@@ -215,24 +253,28 @@ class OutcomeCalculator:
                         'coverage_quality': stmt.excluded.coverage_quality,
                         'calculation_version': stmt.excluded.calculation_version,
                         'calculated_at': stmt.excluded.calculated_at,
+                        'artifact_ticks_excluded': stmt.excluded.artifact_ticks_excluded,
+                        'price_scale_suspect': stmt.excluded.price_scale_suspect,
                     },
                 )
                 await self.session.execute(stmt)
-                rows_written += len(rows)
-
+                written += len(rows)
             await self.session.commit()
 
         logger.info(
             f"✅ Outcomes {CALCULATION_VERSION} [{mode}] "
-            f"policy={SLOT_POLICY_VERSION} written={rows_written} "
-            f"final={totals['final']} provisional={totals['provisional']} "
+            f"slots={SLOT_POLICY_VERSION} quality={QUALITY_POLICY_VERSION} "
+            f"written={written} final={totals['final']} prov={totals['provisional']} "
             f"no_ticks={totals['no_ticks']} invalid_entry={totals['invalid_entry']} "
-            f"invalid_window={totals['invalid_window']} "
-            f"extreme_flagged={totals['extreme']} multi_pair_flagged={totals['multi_pair']}"
+            f"invalid_window={totals['invalid_window']} extreme={totals['extreme']} "
+            f"multi_pair={totals['multi_pair']} "
+            f"peak_excluded={totals['peak_excluded']} scale_excluded={totals['scale_excluded']} "
+            f"scale_decisions={totals['scale_decisions']}"
         )
 
     @staticmethod
-    def _row(sig, now, status, entry, mfe_mae, expected, observed, coverage, provenance):
+    def _row(sig, now, status, entry, mfe_mae, expected, observed,
+             coverage, prov, excluded, scale_flag):
         mfe, mae = (mfe_mae if mfe_mae else (None, None))
         return dict(
             decision_id=sig.decision_id,
@@ -244,7 +286,9 @@ class OutcomeCalculator:
             expected_ticks=expected,
             observed_ticks=observed,
             coverage_ratio=coverage,
-            coverage_quality=provenance,
+            coverage_quality=prov,
             calculation_version=CALCULATION_VERSION,
             calculated_at=now,
+            artifact_ticks_excluded=excluded,
+            price_scale_suspect=scale_flag,
         )
