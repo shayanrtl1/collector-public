@@ -1,4 +1,5 @@
 # src/tracker/outcome_calculator.py
+import asyncio
 import logging
 import math
 from datetime import datetime, timedelta, timezone
@@ -27,7 +28,7 @@ MAX_PLAUSIBLE_PRICE = 1e6
 
 ELIGIBLE_STATUSES = ('APPROVED', 'REJECTED', 'UNVERIFIED')
 EXTREME_MFE_PCT = 10000.0
-BATCH_SIZE = 400
+BATCH_SIZE = 50
 
 
 def _aware(dt):
@@ -46,8 +47,8 @@ class OutcomeCalculator:
     Quality (realizable_peak_v1):
       A peak lasting one sampling interval and reverting >=98% is NOT
       realizable at our resolution. Excluded from MFE, kept in MAE and
-      in coverage. Prices below MIN_PLAUSIBLE_PRICE are meaningless and
-      excluded from both. Raw values are never deleted.
+      in coverage. Implausible price scale excluded from both.
+      Raw values are never deleted.
     """
 
     def __init__(self, session: AsyncSession):
@@ -104,6 +105,41 @@ class OutcomeCalculator:
             stmt = stmt.where(~already_final)
         return (await self.session.execute(stmt)).scalars().all()
 
+    async def _upsert(self, rows):
+        for attempt in range(3):
+            try:
+                stmt = pg_insert(Outcome).values(rows)
+                stmt = stmt.on_conflict_do_update(
+                    constraint='uq_outcome_decision_horizon',
+                    set_={
+                        'outcome_status': stmt.excluded.outcome_status,
+                        'entry_reference_price': stmt.excluded.entry_reference_price,
+                        'sampled_mfe_pct': stmt.excluded.sampled_mfe_pct,
+                        'sampled_mae_pct': stmt.excluded.sampled_mae_pct,
+                        'expected_ticks': stmt.excluded.expected_ticks,
+                        'observed_ticks': stmt.excluded.observed_ticks,
+                        'coverage_ratio': stmt.excluded.coverage_ratio,
+                        'coverage_quality': stmt.excluded.coverage_quality,
+                        'calculation_version': stmt.excluded.calculation_version,
+                        'calculated_at': stmt.excluded.calculated_at,
+                        'artifact_ticks_excluded': stmt.excluded.artifact_ticks_excluded,
+                        'price_scale_suspect': stmt.excluded.price_scale_suspect,
+                    },
+                )
+                await self.session.execute(stmt)
+                await self.session.commit()
+                return len(rows)
+            except Exception as e:
+                logger.warning(f"⚠️ upsert retry {attempt + 1}/3: {type(e).__name__}")
+                try:
+                    await self.session.rollback()
+                except Exception:
+                    pass
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(3 * (attempt + 1))
+        return 0
+
     async def calculate_outcomes(self, recalculate_all: bool = False):
         now = datetime.now(timezone.utc)
         signals = await self._select_signals(recalculate_all)
@@ -151,8 +187,8 @@ class OutcomeCalculator:
                     continue
 
                 entry = sig.price_usd_t0
-                if (entry is None or not math.isfinite(entry)
-                        or entry <= 0 or entry < MIN_PLAUSIBLE_PRICE
+                if (entry is None or not math.isfinite(entry) or entry <= 0
+                        or entry < MIN_PLAUSIBLE_PRICE
                         or entry > MAX_PLAUSIBLE_PRICE):
                     rows.append(self._row(sig, now, 'INVALID_ENTRY_PRICE',
                                           entry, None, 0, 0, None, None, 0, True))
@@ -187,10 +223,10 @@ class OutcomeCalculator:
                         continue
 
                     if t.observed_at in peaks:
-                        n_peak_excl += 1          # not realizable -> skip MFE
+                        n_peak_excl += 1
                     elif ch > mfe:
                         mfe = ch
-                    if ch < mae:                  # MAE always keeps the tick
+                    if ch < mae:
                         mae = ch
 
                     idx = self._slot_index(decision_at, obs)
@@ -242,27 +278,10 @@ class OutcomeCalculator:
                                       n_peak_excl + n_scale_excl, scale_flag))
 
             if rows:
-                stmt = pg_insert(Outcome).values(rows)
-                stmt = stmt.on_conflict_do_update(
-                    constraint='uq_outcome_decision_horizon',
-                    set_={
-                        'outcome_status': stmt.excluded.outcome_status,
-                        'entry_reference_price': stmt.excluded.entry_reference_price,
-                        'sampled_mfe_pct': stmt.excluded.sampled_mfe_pct,
-                        'sampled_mae_pct': stmt.excluded.sampled_mae_pct,
-                        'expected_ticks': stmt.excluded.expected_ticks,
-                        'observed_ticks': stmt.excluded.observed_ticks,
-                        'coverage_ratio': stmt.excluded.coverage_ratio,
-                        'coverage_quality': stmt.excluded.coverage_quality,
-                        'calculation_version': stmt.excluded.calculation_version,
-                        'calculated_at': stmt.excluded.calculated_at,
-                        'artifact_ticks_excluded': stmt.excluded.artifact_ticks_excluded,
-                        'price_scale_suspect': stmt.excluded.price_scale_suspect,
-                    },
-                )
-                await self.session.execute(stmt)
-                written += len(rows)
-            await self.session.commit()
+                written += await self._upsert(rows)
+
+            if (start // BATCH_SIZE) % 10 == 0:
+                logger.info(f"… progress {min(start + BATCH_SIZE, len(signals))}/{len(signals)}")
 
         logger.info(
             f"✅ Outcomes {CALCULATION_VERSION} [{mode}] "
