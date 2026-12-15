@@ -1,4 +1,4 @@
-# src/database/models.py
+﻿# src/database/models.py
 import uuid
 from datetime import datetime
 from sqlalchemy import Column, String, Integer, Float, Boolean, DateTime, Text, ForeignKey, UniqueConstraint, Index
@@ -11,7 +11,7 @@ def generate_uuid():
     return str(uuid.uuid4())
 
 # ==========================================
-# جدول هویت پایدار توکن
+# Ø¬Ø¯ÙˆÙ„ Ù‡ÙˆÛŒØª Ù¾Ø§ÛŒØ¯Ø§Ø± ØªÙˆÚ©Ù†
 # ==========================================
 class Token(Base):
     __tablename__ = "tokens"
@@ -33,7 +33,7 @@ class Token(Base):
     )
 
 # ==========================================
-# جدول هویت جفت معاملاتی
+# Ø¬Ø¯ÙˆÙ„ Ù‡ÙˆÛŒØª Ø¬ÙØª Ù…Ø¹Ø§Ù…Ù„Ø§ØªÛŒ
 # ==========================================
 class Pair(Base):
     __tablename__ = "pairs"
@@ -56,7 +56,7 @@ class Pair(Base):
     )
 
 # ==========================================
-# جدول ثبت اجرای Job
+# Ø¬Ø¯ÙˆÙ„ Ø«Ø¨Øª Ø§Ø¬Ø±Ø§ÛŒ Job
 # ==========================================
 class JobRun(Base):
     __tablename__ = "job_runs"
@@ -75,35 +75,35 @@ class JobRun(Base):
     error_summary = Column(String, nullable=True)
     pipeline_version = Column(String, nullable=False, default="v0.2")
     
-    # ستون‌های ردیابی دقیق وضعیت API
+    # Ø³ØªÙˆÙ†â€ŒÙ‡Ø§ÛŒ Ø±Ø¯ÛŒØ§Ø¨ÛŒ Ø¯Ù‚ÛŒÙ‚ ÙˆØ¶Ø¹ÛŒØª API
     api_success_count = Column(Integer, nullable=False, default=0)
     api_fail_count = Column(Integer, nullable=False, default=0)
     no_price_count = Column(Integer, nullable=False, default=0)
 
 # ==========================================
-# جدول سیگنال‌ها (سازگار با MOSS v3 + Idempotency)
+# Ø¬Ø¯ÙˆÙ„ Ø³ÛŒÚ¯Ù†Ø§Ù„â€ŒÙ‡Ø§ (Ø³Ø§Ø²Ú¯Ø§Ø± Ø¨Ø§ MOSS v3 + Idempotency)
 # ==========================================
 class Signal(Base):
     __tablename__ = "signals"
     
     id = Column(Integer, primary_key=True, autoincrement=True)
     
-    # هویت‌های جدید
+    # Ù‡ÙˆÛŒØªâ€ŒÙ‡Ø§ÛŒ Ø¬Ø¯ÛŒØ¯
     token_id = Column(UUID(as_uuid=True), ForeignKey("tokens.token_id"), nullable=True)
     decision_id = Column(UUID(as_uuid=True), nullable=False, default=uuid.uuid4, index=True)
     decision_at = Column(DateTime(timezone=True), nullable=True, default=datetime.utcnow)
     
-    # داده‌های اصلی
+    # Ø¯Ø§Ø¯Ù‡â€ŒÙ‡Ø§ÛŒ Ø§ØµÙ„ÛŒ
     token_address = Column(String, nullable=False, index=True)
     chain_id = Column(String, nullable=False, index=True)
     pair_address = Column(String, nullable=False)
     symbol = Column(String, nullable=True)
     
-    # Timestampها
+    # TimestampÙ‡Ø§
     source_timestamp = Column(DateTime(timezone=True), nullable=True)
     observed_at = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     
-    # متریک‌های T0
+    # Ù…ØªØ±ÛŒÚ©â€ŒÙ‡Ø§ÛŒ T0
     pair_age_minutes = Column(Float, nullable=True)
     price_usd_t0 = Column(Float, nullable=True)
     liquidity_usd_t0 = Column(Float, nullable=True)
@@ -117,26 +117,26 @@ class Signal(Base):
     price_change_5m_t0 = Column(Float, nullable=True)
     price_change_1h_t0 = Column(Float, nullable=True)
     
-    # داده‌های امنیتی
+    # Ø¯Ø§Ø¯Ù‡â€ŒÙ‡Ø§ÛŒ Ø§Ù…Ù†ÛŒØªÛŒ
     is_honeypot = Column(Boolean, nullable=True)
     buy_tax = Column(Float, nullable=True)
     sell_tax = Column(Float, nullable=True)
-    holder_count = Column(Integer, nullable=True)  # NULL مجاز است
+    holder_count = Column(Integer, nullable=True)  # NULL Ù…Ø¬Ø§Ø² Ø§Ø³Øª
     top10_holders_pct = Column(Float, nullable=True)
     
-    # متادیتای کیفیت داده
+    # Ù…ØªØ§Ø¯ÛŒØªØ§ÛŒ Ú©ÛŒÙÛŒØª Ø¯Ø§Ø¯Ù‡
     holder_data_status = Column(String, nullable=True)
     holder_data_source = Column(String, nullable=True)
     data_quality_status = Column(String, nullable=True)
     evaluation_stage = Column(String, nullable=True)
     
-    # نتیجه
+    # Ù†ØªÛŒØ¬Ù‡
     features_vector = Column(JSONB, nullable=True)
     reject_reasons = Column(JSONB, nullable=True)
-    reject_reason_codes = Column(JSONB, nullable=True) # 🆕 کدهای استاندارد شده دلایل رد
+    reject_reason_codes = Column(JSONB, nullable=True) # ðŸ†• Ú©Ø¯Ù‡Ø§ÛŒ Ø§Ø³ØªØ§Ù†Ø¯Ø§Ø±Ø¯ Ø´Ø¯Ù‡ Ø¯Ù„Ø§ÛŒÙ„ Ø±Ø¯
     status = Column(String, nullable=False, index=True)  # APPROVED, REJECTED, UNVERIFIED
     
-    # 🆕 Idempotency & Lineage
+    # ðŸ†• Idempotency & Lineage
     idempotency_key = Column(String, nullable=False, unique=True)
     parent_decision_id = Column(UUID(as_uuid=True), ForeignKey("signals.decision_id"), nullable=True)
     
@@ -155,7 +155,7 @@ class Signal(Base):
     )
 
 # ==========================================
-# جدول تیک‌های قیمت (برای Tracker)
+# Ø¬Ø¯ÙˆÙ„ ØªÛŒÚ©â€ŒÙ‡Ø§ÛŒ Ù‚ÛŒÙ…Øª (Ø¨Ø±Ø§ÛŒ Tracker)
 # ==========================================
 class PriceTick(Base):
     __tablename__ = "price_ticks"
@@ -187,7 +187,7 @@ class PriceTick(Base):
     )
 
 # ==========================================
-# جدول نتایج (Outcome Calculator)
+# Ø¬Ø¯ÙˆÙ„ Ù†ØªØ§ÛŒØ¬ (Outcome Calculator)
 # ==========================================
 class Outcome(Base):
     __tablename__ = "outcomes"
@@ -206,6 +206,8 @@ class Outcome(Base):
     coverage_quality = Column(String, nullable=True, default='MEASURED')
     calculation_version = Column(String, nullable=True)
     calculated_at = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+    artifact_ticks_excluded = Column(Integer, nullable=False, default=0, server_default="0")
+    price_scale_suspect = Column(Boolean, nullable=False, default=False, server_default="false")
 
     __table_args__ = (
         Index('ix_outcome_decision', 'decision_id'),
@@ -213,14 +215,14 @@ class Outcome(Base):
     )
 
 # ==========================================
-# 🆕 جدول صف ارزیابی مجدد (P1-B)
+# ðŸ†• Ø¬Ø¯ÙˆÙ„ ØµÙ Ø§Ø±Ø²ÛŒØ§Ø¨ÛŒ Ù…Ø¬Ø¯Ø¯ (P1-B)
 # ==========================================
 class ReEvaluationQueue(Base):
     __tablename__ = "re_evaluation_queue"
 
     queue_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     parent_decision_id = Column(UUID(as_uuid=True), ForeignKey("signals.decision_id", ondelete="RESTRICT"), nullable=False)
-    evaluation_stage = Column(String, nullable=False)  # 'T10' یا 'T30'
+    evaluation_stage = Column(String, nullable=False)  # 'T10' ÛŒØ§ 'T30'
     next_check_at = Column(DateTime(timezone=True), nullable=False)
     status = Column(String, nullable=False, default='PENDING')
     attempt_number = Column(Integer, nullable=False, default=0)
