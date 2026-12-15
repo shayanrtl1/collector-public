@@ -23,6 +23,7 @@ EXPECTED_SLOTS = HORIZON_MINUTES // SAMPLING_INTERVAL_MINUTES  # 288
 SPIKE_UP_RATIO = 50.0
 REVERT_DOWN_RATIO = 0.02
 MIN_PLAUSIBLE_PRICE = 1e-20
+MAX_PLAUSIBLE_PRICE = 1e6
 
 ELIGIBLE_STATUSES = ('APPROVED', 'REJECTED', 'UNVERIFIED')
 EXTREME_MFE_PCT = 10000.0
@@ -71,7 +72,8 @@ class OutcomeCalculator:
         items = sorted(by_time.items())
         peaks, scale_bad = set(), set()
         for i, (ts, px) in enumerate(items):
-            if not math.isfinite(px) or px < MIN_PLAUSIBLE_PRICE:
+            if (not math.isfinite(px) or px < MIN_PLAUSIBLE_PRICE
+                    or px > MAX_PLAUSIBLE_PRICE):
                 scale_bad.add(ts)
                 continue
             if 0 < i < len(items) - 1:
@@ -150,7 +152,8 @@ class OutcomeCalculator:
 
                 entry = sig.price_usd_t0
                 if (entry is None or not math.isfinite(entry)
-                        or entry <= 0 or entry < MIN_PLAUSIBLE_PRICE):
+                        or entry <= 0 or entry < MIN_PLAUSIBLE_PRICE
+                        or entry > MAX_PLAUSIBLE_PRICE):
                     rows.append(self._row(sig, now, 'INVALID_ENTRY_PRICE',
                                           entry, None, 0, 0, None, None, 0, True))
                     totals['invalid_entry'] += 1
