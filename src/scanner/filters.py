@@ -136,6 +136,8 @@ class SecurityFilters:
             "pair_age_minutes": pair_age_minutes,
             "holder_count": holder_field.value.get('holder_count') if isinstance(holder_field.value, dict) else holder_field.value,
             "top10_pct": top10_field.value,
+            "top10_pct_status": top10_field.status.value,
+            "concentration_provenance": top10_field.metadata or None,
             "has_mint_auth": mint_auth_field.value.get('has_mint_authority') if mint_auth_field.value else None,
             "buy_tax": buy_tax_field.value,
             "sell_tax": sell_tax_field.value

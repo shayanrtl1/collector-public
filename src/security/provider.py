@@ -15,7 +15,8 @@ class SecurityDataProvider:
         self.helius = HeliusProvider()
         self.goplus = GoPlusSecurity()
 
-    async def assess_security(self, chain: str, token_address: str) -> SecuritySnapshot:
+    async def assess_security(self, chain: str, token_address: str,
+                          pair_address: str | None = None) -> SecuritySnapshot:
         now = datetime.now(timezone.utc)
         snapshot = SecuritySnapshot(chain=chain, token_address=token_address, observed_at=now)
 
@@ -86,6 +87,36 @@ class SecurityDataProvider:
                 )
 
             snapshot.fields['holder_count'] = holder_field
+
+            # ===== P0-08: owner-level concentration (evidence-based) =====
+            conc = await self.helius.get_holder_concentration(token_address, pair_address)
+            cv = conc.value or {}
+            prov = {
+                "algo_version": cv.get("algo_version"),
+                "raw_top10_pct": cv.get("raw_top10_pct"),
+                "adjusted_top10_pct": cv.get("adjusted_top10_pct"),
+                "excluded_supply_pct": cv.get("excluded_supply_pct"),
+                "excluded_accounts": cv.get("excluded_accounts"),
+                "denominator": cv.get("denominator"),
+                "owner_count": cv.get("owner_count"),
+                "eligible_owner_count": cv.get("eligible_owner_count"),
+                "total_held": cv.get("total_held"),
+                "eligible_held": cv.get("eligible_held"),
+                "pages_fetched": cv.get("pages_fetched"),
+                "is_complete": cv.get("is_complete"),
+                "pair_address_used": pair_address,
+            }
+            _existing_top10 = snapshot.fields.get('top10_holders_pct')
+            if (conc.status == FieldStatus.OK and cv.get("adjusted_top10_pct") is not None):
+                snapshot.fields['top10_holders_pct'] = SecurityField(
+                    value=cv["adjusted_top10_pct"], status=FieldStatus.OK,
+                    source="helius", observed_at=now, metadata=prov,
+                )
+            elif _existing_top10 is None:
+                snapshot.fields['top10_holders_pct'] = SecurityField(
+                    value=None, status=conc.status, source="helius",
+                    observed_at=now, error_code=conc.error_code, metadata=prov,
+                )
 
         # ==========================================
         # ۲. سایر شبکه‌ها (EVM): فقط GoPlus
