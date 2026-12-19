@@ -106,7 +106,8 @@ class ReEvaluationWorker:
 
             flat = flatten_pair(best_pair)
             security_snapshot = await self.security_provider.assess_security(
-                parent_signal.chain_id, parent_signal.token_address
+                parent_signal.chain_id, parent_signal.token_address,
+                flat.get('pairAddress')
             )
             status, reject_reasons, metadata = SecurityFilters.apply_filters(flat, security_snapshot)
 
