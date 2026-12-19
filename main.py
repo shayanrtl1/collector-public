@@ -210,6 +210,7 @@ async def data_collection_phase():
                     security_snapshot = await security_provider.assess_security(
                         chain,
                         canonical_token_address,
+                        flat.get("pairAddress"),
                     )
 
                     status, reject_reasons, metadata = SecurityFilters.apply_filters(
