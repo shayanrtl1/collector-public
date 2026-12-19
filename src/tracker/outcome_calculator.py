@@ -4,7 +4,7 @@ import logging
 import math
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, or_, and_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -86,23 +86,33 @@ class OutcomeCalculator:
                     peaks.add(ts)
         return peaks, scale_bad
 
-    async def _select_signals(self, recalculate_all: bool):
+    async def _select_signals(self, recalculate_all: bool, now):
         stmt = select(Signal).where(
             Signal.status.in_(ELIGIBLE_STATUSES),
             Signal.token_id.isnot(None),
             Signal.decision_at.isnot(None),
         )
         if not recalculate_all:
-            already_final = (
+            horizon_cutoff = now - timedelta(minutes=HORIZON_MINUTES)
+            settled = (
                 select(Outcome.outcome_id)
                 .where(
                     Outcome.decision_id == Signal.decision_id,
                     Outcome.horizon_minutes == HORIZON_MINUTES,
-                    Outcome.outcome_status == 'FINAL',
                     Outcome.calculation_version == CALCULATION_VERSION,
+                    or_(
+                        Outcome.outcome_status == 'FINAL',
+                        Outcome.outcome_status.in_(
+                            ('INVALID_ENTRY_PRICE', 'INVALID_TIME_WINDOW')),
+                        and_(
+                            Outcome.outcome_status == 'NO_VALID_PRICE_TICKS',
+                            Signal.decision_at <= horizon_cutoff,
+                        ),
+                    ),
                 ).exists()
             )
-            stmt = stmt.where(~already_final)
+            stmt = stmt.where(~settled)
+        stmt = stmt.order_by(Signal.decision_at)
         return (await self.session.execute(stmt)).scalars().all()
 
     async def _upsert(self, rows):
@@ -142,7 +152,7 @@ class OutcomeCalculator:
 
     async def calculate_outcomes(self, recalculate_all: bool = False):
         now = datetime.now(timezone.utc)
-        signals = await self._select_signals(recalculate_all)
+        signals = await self._select_signals(recalculate_all, now)
         if not signals:
             logger.info(f"✅ Outcomes {CALCULATION_VERSION}: nothing to do")
             return
@@ -159,6 +169,8 @@ class OutcomeCalculator:
             batch = signals[start:start + BATCH_SIZE]
             ids = list({s.token_id for s in batch})
             earliest = min(_aware(s.decision_at) for s in batch)
+            latest_end = min(now, max(_aware(s.decision_at) for s in batch)
+                             + timedelta(minutes=HORIZON_MINUTES))
 
             ticks = (await self.session.execute(
                 select(PriceTick.token_id, PriceTick.observed_at,
@@ -168,7 +180,7 @@ class OutcomeCalculator:
                     PriceTick.observation_status == 'OK',
                     PriceTick.price_usd.isnot(None),
                     PriceTick.observed_at >= earliest,
-                    PriceTick.observed_at <= now,
+                    PriceTick.observed_at <= latest_end,
                 ).order_by(PriceTick.observed_at)
             )).all()
 
