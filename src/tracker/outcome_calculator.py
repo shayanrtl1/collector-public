@@ -112,6 +112,9 @@ class OutcomeCalculator:
                 ).exists()
             )
             stmt = stmt.where(~settled)
+        if not recalculate_all:
+            stmt = stmt.where(
+                Signal.decision_at <= now - timedelta(minutes=HORIZON_MINUTES))
         stmt = stmt.order_by(Signal.decision_at)
         return (await self.session.execute(stmt)).scalars().all()
 
