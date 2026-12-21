@@ -75,7 +75,16 @@ class PriceTracker:
                 'decision_id': sig.decision_id,
                 'ref_pair_address': sig.pair_address,
             })
-        return due
+        seen = set()
+        deduped = []
+        for d in due:
+            key = (d['token_id'], _norm(d['chain_id'], d['ref_pair_address']))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(d)
+        logger.info(f"due dedupe: {len(due)} -> {len(deduped)}")
+        return deduped
 
     @staticmethod
     def _entry(chain: str, pair: dict):
