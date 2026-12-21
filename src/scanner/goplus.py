@@ -80,7 +80,7 @@ class GoPlusSecurity:
                     holder_data_status = "PARTIAL"
                 
                 # استخراج top 10 concentration
-                top10_pct = 0.0
+                top10_pct = None
                 if holders_array:
                     # فیلتر کردن safe holders
                     safe_keywords = ['burn', 'lock', 'pool', 'amm', 'dex', 'raydium', 'orca', 'meteora', 'pump.fun', 'program', 'vault']
@@ -89,7 +89,10 @@ class GoPlusSecurity:
                         if not (h.get('is_locked') == "1" or 
                                 any(kw in (h.get('tag', '')).lower() for kw in safe_keywords))
                     ]
-                    top10_pct = sum(float(h.get('percent', 0)) for h in unsafe_holders[:10]) * 100
+                    if unsafe_holders:
+                        top10_pct = sum(float(h.get('percent', 0)) for h in unsafe_holders[:10]) * 100
+                    else:
+                        top10_pct = 0.0
                 
                 return {
                     "is_honeypot": token_info.get("is_honeypot") == "1",

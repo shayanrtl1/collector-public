@@ -114,7 +114,7 @@ class OutcomeCalculator:
             stmt = stmt.where(~settled)
         if not recalculate_all:
             stmt = stmt.where(
-                Signal.decision_at <= now - timedelta(minutes=HORIZON_MINUTES))
+                Signal.decision_at <= now - timedelta(minutes=HORIZON_MINUTES + 30))  # maturity grace
         stmt = stmt.order_by(Signal.decision_at)
         return (await self.session.execute(stmt)).scalars().all()
 
