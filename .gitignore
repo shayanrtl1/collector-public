@@ -73,3 +73,12 @@ logs/
 _audit_*
 _task_*
 
+
+PROJECT_TREE.txt
+*.zip
+emergency_backup.py
+restore_test.py
+probe_raw_mint.py
+probe_solana_extensions.py
+validate_concentration.py
+
