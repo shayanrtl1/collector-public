@@ -82,3 +82,12 @@ probe_raw_mint.py
 probe_solana_extensions.py
 validate_concentration.py
 
+
+universe_b_collector.py
+probe_pumpswap.py
+find_pumpswap_program.py
+calibrate_pumpswap_decoder.py
+probe_universe_b_enumeration.py
+probe_universe_b_v2.py
+probe_gpa_v2_cost.py
+probe_gpa_v2_fullscan.py
