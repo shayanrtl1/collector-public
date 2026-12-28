@@ -88,7 +88,7 @@ def main():
                 bad_hash.append(n)
             if status != "OK":
                 bad_struct.append((n, status))
-            tbl = n.split(".part")[0][:-4]
+            tbl = n[:-4].split(".part")[0]
             per_table[tbl] = per_table.get(tbl, 0) + (cnt or 0)
             print("  " + n.ljust(46) + str(cnt).rjust(9) +
                   "  " + status + ("  HASH_OK" if sha.get(n) == dg else "  HASH_FAIL"))
