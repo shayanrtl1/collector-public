@@ -91,3 +91,6 @@ probe_universe_b_enumeration.py
 probe_universe_b_v2.py
 probe_gpa_v2_cost.py
 probe_gpa_v2_fullscan.py
+
+check_local_pg.py
+
