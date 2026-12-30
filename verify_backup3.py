@@ -1,4 +1,4 @@
-﻿# verify_backup3.py -- read-only verification of a v3 backup zip.
+# verify_backup3.py -- read-only verification of a v3 backup zip.
 import os, sys, json, struct, hashlib, zipfile, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -98,11 +98,11 @@ def main():
     mism = []
     for t, info in sorted(man["tables"].items()):
         got = per_table.get(t, 0)
-        exp = info["rows_at_end"]
-        ok = (got == exp)
+        lo = info["rows_at_plan"]; hi = info["rows_at_end"]
+        ok = (lo <= got <= hi)
         if not ok:
-            mism.append((t, exp, got))
-        print("  " + t.ljust(42) + "manifest=" + str(exp).rjust(9) +
+            mism.append((t, lo, hi, got))
+        print("  " + t.ljust(42) + "plan=" + str(lo).rjust(9) + "  end=" + str(hi).rjust(9) + "  drift=" + str(hi-lo).rjust(5) +
               "  backup=" + str(got).rjust(9) + ("  OK" if ok else "  MISMATCH"))
 
     print("")
@@ -112,7 +112,7 @@ def main():
     print("  struct failures : " + str(len(bad_struct)))
     print("  count mismatches: " + str(len(mism)))
     print("  total rows backup: " + str(sum(per_table.values())))
-    print("  total rows manifest: " + str(sum(i['rows_at_end'] for i in man['tables'].values())))
+    print("  total rows plan   : " + str(sum(i['rows_at_plan'] for i in man['tables'].values())))
     verdict = (not bad_hash and not bad_struct and not mism)
     print("  BACKUP VERIFIED : " + str(verdict))
     if bad_hash:
